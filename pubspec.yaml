@@ -1,0 +1,50 @@
+name: navidrome_player
+description: "Client Android non officiel pour Navidrome (API Subsonic) : bibliothèque locale, lecture en arrière-plan, historique d'écoute et récapitulatif annuel."
+publish_to: 'none'
+
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.13.7
+
+dependencies:
+
+  share_plus: ^10.1.4
+
+  sqflite: ^2.4.1
+
+  path: ^1.9.0
+
+  path_provider: ^2.1.5
+
+
+  flutter:
+    sdk: flutter
+  flutter_secure_storage: ^9.2.2
+
+  flutter_localizations:
+    sdk: flutter
+  flutter_cache_manager: ^3.4.1
+
+
+
+  # Audio
+  just_audio: ^0.9.46
+  audio_service: ^0.18.17
+  audio_session: ^0.1.21
+
+  # Réseau et sécurité Subsonic
+  dio: ^5.7.0
+  crypto: ^3.0.5
+
+  # UI / état / stockage
+  provider: ^6.1.2
+  permission_handler: ^11.3.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.0
+
+flutter:
+  uses-material-design: true
