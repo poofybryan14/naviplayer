@@ -4,6 +4,7 @@ import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:flutter/services.dart' show PlatformException;
 
 import 'crash_log.dart';
 
@@ -38,12 +39,24 @@ class MusicHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   static const _trimAfter = 30;
   static const _keepBehind = 10;
 
-  // --- Reprise automatique après une erreur (réseau coupé, Wi-Fi qui change...) ---
+  // ---------- Reprise automatique après un incident (réseau coupé, serveur injoignable...) ----------
   final ValueNotifier<String?> lastError = ValueNotifier<String?>(null);
+
+  /// Appelé une fois par incident pour en diagnostiquer la cause (voir AppState).
+  Future<void> Function(MediaItem? item, Object error)? onPlaybackError;
+
   Timer? _retryTimer;
   int _retries = 0;
-  bool _wantsPlay = false;
-  static const _maxRetries = 5;
+  bool _recovering = false;
+  bool _userPaused = false;
+
+  // Où reprendre : mémorisé au tout début de l'incident
+  int? _resumeIndex;
+  Duration? _resumePosition;
+  bool _resumePlaying = false;
+
+  static const _retryDelays = [2, 4, 8, 15, 30]; // secondes, puis 30 s ensuite
+  static const _maxRetries = 30; // environ 15 minutes au total
 
   // ---------- Audit des écoutes : Seuil d'une minute ----------
   static const _listenThreshold = Duration(seconds: 60);
@@ -62,6 +75,12 @@ class MusicHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   /// Appelé une seule fois par titre, après la durée effective requise.
   void Function(MediaItem item)? onListened;
+
+  /// Réécrit l'adresse d'un flux quand l'adresse active du serveur a changé (locale ou publique).
+  String Function(String url)? urlRewriter;
+
+  /// Appelé avant chaque tentative de reprise : permet de re-choisir l'adresse du serveur.
+  Future<void> Function()? beforeRecover;
 
   Timer? _listenTimer;
   Duration _listenLeft = _listenThreshold;
@@ -113,35 +132,91 @@ class MusicHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     return '${two(t.hour)}:${two(t.minute)}';
   }
 
+  /// Index du titre en échec, si l'erreur le précise.
+  int? _failingIndex(Object e) {
+    if (e is PlatformException) {
+      final d = e.details;
+      if (d is Map && d['index'] is int) return d['index'] as int;
+    }
+    return null;
+  }
+
   void _onPlayerError(Object e) {
     CrashLog.write('Lecture', e);
-    lastError.value = '${_hhmm()} · $e';
-    if (_source == null || _retries >= _maxRetries) {
+    final src = _source;
+    if (src == null) return;
+
+    // Début d'un incident : on retient le titre, la position et si on lisait
+    if (_resumeIndex == null) {
+      final current = _player.currentIndex ?? _failingIndex(e) ?? 0;
+      _resumeIndex = current < src.length ? current : 0;
+      _resumePosition = _player.position;
+      _resumePlaying = !_userPaused;
+
+      final failing = _failingIndex(e) ?? current;
+      final q = queue.value;
+      final item = (failing >= 0 && failing < q.length) ? q[failing] : null;
+      final report = onPlaybackError;
+      if (report != null) unawaited(report(item, e));
+    }
+
+    if (_retries >= _maxRetries) {
+      CrashLog.write('Lecture', 'abandon après $_retries tentatives');
+      lastError.value = '${_hhmm()} · $e · abandon après $_retries tentatives';
       playbackState.add(playbackState.value.copyWith(
         processingState: AudioProcessingState.error,
         playing: false,
       ));
       return;
     }
+
     _retryTimer?.cancel();
-    final delay = Duration(seconds: 2 << _retries); // 2, 4, 8, 16, 32 s
+    final seconds =
+    _retries < _retryDelays.length ? _retryDelays[_retries] : _retryDelays.last;
     _retries++;
-    _retryTimer = Timer(delay, () => unawaited(_recover()));
+    lastError.value =
+    '${_hhmm()} · $e · nouvelle tentative dans $seconds s ($_retries/$_maxRetries)';
+    _retryTimer = Timer(Duration(seconds: seconds), () => unawaited(_recover()));
   }
 
-  /// Recharge la file à la même position et reprend si on lisait.
+  void _endIncident() {
+    _retries = 0;
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _resumeIndex = null;
+    _resumePosition = null;
+  }
+
+  /// Recharge la file au titre et à la position mémorisés, puis reprend si on lisait.
   Future<void> _recover() => _serial<void>(() async {
-    final src = _source;
-    if (src == null) return;
-    final index = _player.currentIndex ?? 0;
-    final position = _player.position;
-    final resume = _wantsPlay;
+    final index = _resumeIndex;
+    if (_source == null || index == null) return;
+    _recovering = true;
     try {
-      await _player.setAudioSource(src,
-          initialIndex: index, initialPosition: position);
-      if (resume) unawaited(_player.play());
+      // L'adresse du serveur a pu changer (on a quitté le Wi‑Fi de la maison...)
+      final hook = beforeRecover;
+      if (hook != null) {
+        try {
+          await hook().timeout(const Duration(seconds: 12));
+        } catch (_) {}
+      }
+      final items = queue.value;
+      if (items.isEmpty) return;
+      // On reconstruit la file avec l'adresse active
+      final src = ConcatenatingAudioSource(
+        children: items.map(_toSource).toList(),
+      );
+      _source = src;
+      await _player.setAudioSource(
+        src,
+        initialIndex: index < src.length ? index : 0,
+        initialPosition: _resumePosition ?? Duration.zero,
+      );
+      if (_resumePlaying) unawaited(_player.play());
     } catch (e) {
       _onPlayerError(e);
+    } finally {
+      _recovering = false;
     }
   });
 
@@ -174,8 +249,6 @@ class MusicHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       onError: (Object e, StackTrace st) => _onPlayerError(e),
     );
 
-    _player.playingStream.listen((p) => _wantsPlay = p);
-
     _player.playerStateStream.listen((_) => _updateListenTimer());
 
     // Titre courant (lu dans le tag de la source) + alimentation de l'historique
@@ -198,8 +271,10 @@ class MusicHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
     _player.processingStateStream.listen((state) {
       if (state == ProcessingState.ready) {
-        _retries = 0; // la lecture a repris : on remet le compteur à zéro
-        _retryTimer?.cancel();
+        if (_resumeIndex != null) {
+          CrashLog.write('Lecture', 'lecture reprise après $_retries tentative(s)');
+        }
+        _endIncident(); // la lecture est revenue : l'incident est terminé
       }
       if (state == ProcessingState.completed && _source != null) {
         _player.pause();
@@ -259,13 +334,16 @@ class MusicHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     ));
   }
 
-  AudioSource _toSource(MediaItem i) =>
-      AudioSource.uri(Uri.parse(i.extras!['url'] as String), tag: i);
+  AudioSource _toSource(MediaItem i) {
+    final raw = i.extras!['url'] as String;
+    final url = urlRewriter?.call(raw) ?? raw;
+    return AudioSource.uri(Uri.parse(url), tag: i);
+  }
 
   // À appeler uniquement depuis une action sérialisée
   Future<void> _load(List<MediaItem> items, int index) async {
-    _retryTimer?.cancel();
-    _retries = 0;
+    _endIncident();
+    _userPaused = false;
     _resetListen();
     queue.add(items);
     mediaItem.add(items[index]);
@@ -323,6 +401,7 @@ class MusicHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     await enqueue([item], next: true);
     final target = (_player.currentIndex ?? -1) + 1;
     await _player.seek(Duration.zero, index: target);
+    _userPaused = false;
     unawaited(_player.play());
   }
 
@@ -376,6 +455,7 @@ class MusicHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   // ---------- Lecture aléatoire globale (rechargement par lots) ----------
 
   Future<void> _maybeRefill(int index) async {
+    if (_resumeIndex != null) return; // pas de rechargement pendant un incident
     final src = _source;
     final fetch = _fetchMore;
     if (!_endless || _refilling || src == null || fetch == null) return;
@@ -410,10 +490,26 @@ class MusicHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   // ---------- Contrôles standard ----------
 
   @override
-  Future<void> play() => _player.play();
+  Future<void> play() async {
+    _userPaused = false;
+    // Après un abandon, « lecture » recharge la file là où elle s'est arrêtée
+    if (_resumeIndex != null && !_recovering && _retryTimer == null) {
+      _retries = 0;
+      _resumePlaying = true;
+      unawaited(_recover());
+      return;
+    }
+    await _player.play();
+  }
 
   @override
-  Future<void> pause() => _player.pause();
+  Future<void> pause() {
+    _userPaused = true;
+    _resumePlaying = false;
+    _retryTimer?.cancel(); // en pause, on ne retente pas en arrière-plan
+    _retryTimer = null;
+    return _player.pause();
+  }
 
   @override
   Future<void> seek(Duration position) => _player.seek(position);
@@ -468,8 +564,8 @@ class MusicHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   }
 
   Future<void> _stopInternal() async {
-    _retryTimer?.cancel();
-    _retries = 0;
+    _endIncident();
+    _userPaused = false;
     _endless = false;
     _fetchMore = null;
     final last = _lastItem;
@@ -497,6 +593,12 @@ class MusicHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     final list = [...q];
     list.insert(to, list.removeAt(index));
     queue.add(list);
+    _syncState();
+  });
+
+  /// Mélange les titres à venir ; le titre en cours continue de jouer.
+  Future<void> shuffleQueue() => _serial<void>(() async {
+    await _shuffleUpcoming();
     _syncState();
   });
 

@@ -55,6 +55,8 @@ class Song {
   final int duration; // secondes
   final int? track;
   final int? disc;
+  final String? suffix; // format du fichier d'origine (mp3, flac...)
+  final int? size; // taille du fichier en octets
 
   Song({
     required this.id,
@@ -67,6 +69,8 @@ class Song {
     this.duration = 0,
     this.track,
     this.disc,
+    this.suffix,
+    this.size,
   });
 
   factory Song.fromJson(Map<String, dynamic> j) => Song(
@@ -80,6 +84,8 @@ class Song {
     duration: (j['duration'] as num?)?.toInt() ?? 0,
     track: (j['track'] as num?)?.toInt(),
     disc: (j['discNumber'] as num?)?.toInt(),
+    suffix: j['suffix']?.toString(),
+    size: (j['size'] as num?)?.toInt(),
   );
 }
 

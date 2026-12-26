@@ -8,6 +8,7 @@ import '../widgets/cover_art.dart';
 import '../widgets/future_body.dart';
 import '../widgets/sync_widgets.dart';
 import 'album_screen.dart';
+import '../widgets/enqueue_menu.dart';
 
 class AlbumsTab extends StatefulWidget {
   const AlbumsTab({super.key});
@@ -80,6 +81,11 @@ class AlbumTile extends StatelessWidget {
       borderRadius: BorderRadius.circular(8),
       onTap: () => Navigator.of(context)
           .push(MaterialPageRoute(builder: (_) => AlbumScreen(album: album))),
+      onLongPress: () => showEnqueueMenu(
+        context,
+        title: album.name,
+        loadSongs: () => context.read<AppState>().library!.albumSongs(album.id),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

@@ -105,8 +105,7 @@ class _QueueListState extends State<_QueueList> {
     }
   }
 
-  void _onReorder(int oldIndex, int newIndex) {
-    if (newIndex > oldIndex) newIndex -= 1; // convention de ReorderableListView
+  void _onReorderItem(int oldIndex, int newIndex) {
     if (oldIndex == newIndex) return;
     final from = _base + oldIndex;
     final to = _base + newIndex;
@@ -147,6 +146,14 @@ class _QueueListState extends State<_QueueList> {
     final full = _base + i;
     await widget.handler.skipToQueueItem(full);
     widget.handler.play();
+  }
+
+  Future<void> _shuffle() async {
+    final messenger = ScaffoldMessenger.of(context);
+    await widget.handler.shuffleQueue();
+    messenger.showSnackBar(
+      const SnackBar(content: Text('File mélangée (le titre en cours continue)')),
+    );
   }
 
   Widget _historyHeader(List<MediaItem> played, TextStyle? labelStyle) {
@@ -214,10 +221,18 @@ class _QueueListState extends State<_QueueList> {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: Text('${upcoming.length} titres en file', style: small),
+          padding: const EdgeInsets.fromLTRB(16, 0, 8, 0),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text('${upcoming.length} titres en file', style: small),
+              ),
+              TextButton.icon(
+                onPressed: upcoming.length >= 3 ? _shuffle : null,
+                icon: const Icon(Icons.shuffle, size: 18),
+                label: const Text('Mélanger'),
+              ),
+            ],
           ),
         ),
         Expanded(
@@ -233,7 +248,7 @@ class _QueueListState extends State<_QueueList> {
             )
                 : null,
             itemCount: upcoming.length,
-            onReorder: _onReorder,
+            onReorderItem: _onReorderItem,
             itemBuilder: (context, i) {
               final item = upcoming[i];
               final isCurrent = i == 0 && _current != null;

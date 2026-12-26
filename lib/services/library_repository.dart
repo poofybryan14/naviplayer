@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
 import '../models/models.dart';
 import 'cover_cache.dart';
 import 'local_db.dart';
+import 'offline_manager.dart';
 import 'subsonic_api.dart';
 
 String describeError(Object e) {
@@ -34,10 +37,20 @@ class _CoverResult {
 }
 
 class LibraryRepository extends ChangeNotifier {
-  LibraryRepository({required this.api, required this.db});
+  LibraryRepository({
+    required this.api,
+    required this.db,
+    required this.serverKey,
+  });
 
   final SubsonicApi api;
   final LocalDb db;
+
+  /// Identité du serveur : ne dépend pas de l'adresse active (locale ou publique)
+  /// mais des adresses saisies et du compte. Elle ne change que si on modifie les Réglages.
+  final String serverKey;
+
+  late final OfflineManager offline = OfflineManager(api: api, db: db);
 
   final CancelToken _cancel = CancelToken();
   bool _disposed = false;
@@ -66,15 +79,44 @@ class LibraryRepository extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  /// À appeler avant usage : vide base et pochettes si le serveur/compte a changé.
+  /// À appeler avant usage. Si les adresses ou le compte ont changé, on vérifie d'abord
+  /// qu'il s'agit bien d'un AUTRE serveur avant de supprimer quoi que ce soit :
+  /// le même serveur joint par une autre adresse (locale, publique...) garde sa
+  /// bibliothèque, ses pochettes et ses fichiers hors ligne.
   Future<void> prepare() async {
-    final key = '${api.baseUrl}|${api.username}';
-    if (await db.meta('server_key') != key) {
-      await db.clearAll();
-      await db.setMeta('server_key', key);
-      await CoverCache.clear();
+    final key = serverKey;
+    final previous = await db.meta('server_key');
+    if (previous != key) {
+      final bool? same = previous == null ? null : await _sameLibrary();
+      if (previous != null && same != false) {
+        // Même bibliothèque (ou doute) : on ne détruit rien, on retient la nouvelle adresse
+        await db.setMeta('server_key', key);
+      } else {
+        await db.clearAll();
+        await db.setMeta('server_key', key);
+        await CoverCache.clear();
+        // Autre serveur établi : les fichiers de l'ancien serveur sont supprimés
+        if (previous != null) await OfflineManager.deleteRootFolder();
+      }
     }
     await _refreshStats();
+    await offline.init();
+  }
+
+  /// true = même bibliothèque ; false = autre serveur (établi) ;
+  /// null = impossible de le dire (rien à comparer, réseau...) : on ne détruit alors rien.
+  /// Les identifiants Navidrome sont identiques quelle que soit l'adresse utilisée.
+  Future<bool?> _sameLibrary() async {
+    try {
+      final ids = await db.sampleSongIds(5);
+      if (ids.isEmpty) return null;
+      for (final id in ids) {
+        if (await api.songExists(id)) return true;
+      }
+      return false;
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> _refreshStats() async {
@@ -88,7 +130,7 @@ class LibraryRepository extends ChangeNotifier {
     syncCovers = (await db.meta('sync_covers')) != '0';
     randomBatch = int.tryParse(await db.meta('random_batch') ?? '') ?? 100;
     randomMode =
-    (await db.meta('random_mode')) == 'attentive' ? 'attentive' : 'random';
+        (await db.meta('random_mode')) == 'attentive' ? 'attentive' : 'random';
   }
 
   Future<void> _publish() async {
@@ -143,6 +185,7 @@ class LibraryRepository extends ChangeNotifier {
   Future<List<Album>> albums() => db.albums();
   Future<List<Album>> artistAlbums(String artistId) => db.artistAlbums(artistId);
   Future<List<Song>> albumSongs(String albumId) => db.albumSongs(albumId);
+  Future<List<Song>> artistSongs(String artistId) => db.artistSongs(artistId);
   Future<List<Song>> randomSongs(int n, {String? artistId}) =>
       db.randomSongs(n, artistId: artistId);
 
@@ -213,7 +256,7 @@ class LibraryRepository extends ChangeNotifier {
         songs += page.length;
         _setProgress(
           total > 0 ? 'Morceaux : $songs / $total' : 'Morceaux : $songs',
-          total > 0 ? (songs / total).clamp(0.0, 1.0) : null,
+          total > 0 ? (songs / total).clamp(0.0, 1.0).toDouble() : null,
         );
       }
       if (_disposed) return const SyncReport();
@@ -231,6 +274,10 @@ class LibraryRepository extends ChangeNotifier {
       if (syncCovers && !_disposed) covers = await _syncCovers();
 
       await _publish();
+
+      // Mode hors ligne actif : on complète les téléchargements avec la nouvelle bibliothèque
+      if (offline.enabled && !_disposed) unawaited(offline.start());
+
       return SyncReport(coversDownloaded: covers.ok, coversFailed: covers.failed);
     } catch (e) {
       if (!(e is DioException && CancelToken.isCancel(e))) lastError = e;
@@ -247,7 +294,7 @@ class LibraryRepository extends ChangeNotifier {
     final cache = CoverCache.instance;
     final ids = await db.coverIds();
     final todo =
-    ids.where((id) => !cache.has(id) && !cache.isMissing(id)).toList();
+        ids.where((id) => !cache.has(id) && !cache.isMissing(id)).toList();
 
     var done = 0, ok = 0, failed = 0, streak = 0, next = 0;
     var abort = false;
@@ -283,6 +330,7 @@ class LibraryRepository extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _cancel.cancel(); // interrompt les requêtes de synchro en cours
+    offline.dispose();
     super.dispose();
   }
 }

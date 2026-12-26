@@ -6,6 +6,7 @@ import '../state/app_state.dart';
 import '../widgets/cover_art.dart';
 import '../widgets/future_body.dart';
 import '../widgets/mini_player.dart';
+import '../widgets/enqueue_menu.dart';
 
 String formatSeconds(int s) => '${s ~/ 60}:${(s % 60).toString().padLeft(2, '0')}';
 
@@ -49,6 +50,11 @@ class _AlbumScreenState extends State<AlbumScreen> {
               subtitle: Text(s.artist, maxLines: 1, overflow: TextOverflow.ellipsis),
               trailing: Text(formatSeconds(s.duration)),
               onTap: () => app.playSongs(songs, i - 1),
+              onLongPress: () => showEnqueueMenu(
+                context,
+                title: s.title,
+                loadSongs: () async => [s],
+              ),
             );
           },
         ),

@@ -7,6 +7,7 @@ import '../widgets/cover_art.dart';
 import '../widgets/future_body.dart';
 import '../widgets/mini_player.dart';
 import 'album_screen.dart';
+import '../widgets/enqueue_menu.dart';
 
 class ArtistScreen extends StatefulWidget {
   const ArtistScreen({super.key, required this.artist});
@@ -82,6 +83,12 @@ class _ArtistScreenState extends State<ArtistScreen> {
                     ].join(' · ')),
                     onTap: () => Navigator.of(context)
                         .push(MaterialPageRoute(builder: (_) => AlbumScreen(album: a))),
+                    onLongPress: () => showEnqueueMenu(
+                      context,
+                      title: a.name,
+                      loadSongs: () =>
+                          context.read<AppState>().library!.albumSongs(a.id),
+                    ),
                   );
                 },
               ),

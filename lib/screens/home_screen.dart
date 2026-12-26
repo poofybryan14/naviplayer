@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
@@ -34,6 +36,10 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     Permission.notification.request();
+    final app = context.read<AppState>();
+    unawaited(app.waitForAddress().then((_) {
+      app.library?.offline.start();
+    }));
   }
 
   @override
